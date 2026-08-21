@@ -1,1 +1,256 @@
-const{Connection,PublicKey,SystemProgram,Transaction,Keypair,LAMPORTS_PER_SOL,clusterApiUrl,TransactionInstruction}=solanaWeb3;const{TOKEN_PROGRAM_ID,MINT_SIZE,getMinimumBalanceForRentExemptMint,createInitializeMintInstruction,getAssociatedTokenAddress,createAssociatedTokenAccountInstruction,createMintToInstruction}=splToken;let cfg,wallet;const $=x=>document.getElementById(x),status=x=>{$("status").classList.remove("hide");$("status").textContent=x};async function init(){cfg=await(await fetch("/api/config")).json();$("fee").textContent=cfg.feeSol+" SOL";$("treasury").textContent=cfg.treasury}init();$("connect").onclick=async()=>{try{if(!window.solana?.isPhantom)return status("Install Phantom first.");wallet=(await window.solana.connect()).publicKey;let a=wallet.toBase58();$("connect").textContent=a.slice(0,4)+"..."+a.slice(-4);status("Wallet connected.")}catch(e){status(e.message)}};$("form").onsubmit=async e=>{e.preventDefault();try{if(!wallet)await $("connect").onclick();if(!wallet)return;let name=$("name").value.trim(),symbol=$("symbol").value.trim().toUpperCase(),supply=BigInt($("supply").value),decimals=Number($("decimals").value);if(!name||!symbol||supply<1n)throw Error("Check token fields.");let uri="",logo=$("logo").files[0];if(logo||$("description").value||$("website").value){status("Uploading logo and metadata to IPFS...");let fd=new FormData();fd.append("name",name);fd.append("symbol",symbol);fd.append("description",$("description").value);fd.append("external_url",$("website").value);if(logo)fd.append("logo",logo);let r=await fetch("/api/metadata",{method:"POST",body:fd}),j=await r.json();if(!r.ok)throw Error(j.error);uri=j.uri}let c=new Connection(clusterApiUrl(cfg.network),"confirmed"),mint=Keypair.generate(),rent=await getMinimumBalanceForRentExemptMint(c),ata=await getAssociatedTokenAddress(mint.publicKey,wallet),tx=new Transaction().add(SystemProgram.createAccount({fromPubkey:wallet,newAccountPubkey:mint.publicKey,space:MINT_SIZE,lamports:rent,programId:TOKEN_PROGRAM_ID}),createInitializeMintInstruction(mint.publicKey,decimals,wallet,wallet,TOKEN_PROGRAM_ID),createAssociatedTokenAccountInstruction(wallet,ata,wallet,mint.publicKey,TOKEN_PROGRAM_ID),createMintToInstruction(mint.publicKey,ata,wallet,supply*(10n**BigInt(decimals)),[],TOKEN_PROGRAM_ID));if(uri){status("Preparing metadata transaction...");let r=await fetch("/api/metadata-instruction",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mint:mint.publicKey.toBase58(),authority:wallet.toBase58(),uri,name,symbol})}),j=await r.json();if(!r.ok)throw Error(j.error);tx.add(new TransactionInstruction({programId:new PublicKey(j.programId),keys:j.keys.map(k=>({pubkey:new PublicKey(k.pubkey),isSigner:k.isSigner,isWritable:k.isWritable})),data:Uint8Array.from(atob(j.data),c=>c.charCodeAt(0))}))}tx.add(SystemProgram.transfer({fromPubkey:wallet,toPubkey:new PublicKey(cfg.treasury),lamports:Math.round(cfg.feeSol*LAMPORTS_PER_SOL)}));tx.feePayer=wallet;tx.recentBlockhash=(await c.getLatestBlockhash()).blockhash;tx.partialSign(mint);status("Approve the transaction in Phantom...");let signed=await window.solana.signTransaction(tx),sig=await c.sendRawTransaction(signed.serialize());await c.confirmTransaction(sig,"confirmed");let m=mint.publicKey.toBase58(),q=cfg.network==="mainnet-beta"?"":"?cluster="+cfg.network;$("result").classList.remove("hide");$("result").innerHTML=`<b>🎉 ${name} ($${symbol}) launched</b><br><br>Mint: <code>${m}</code><br>Platform fee: ${cfg.feeSol} SOL<br>${uri?"Metadata: <code>"+uri+"</code><br>":""}<br><a target="_blank" href="https://explorer.solana.com/address/${m}${q}">View on Solana Explorer →</a>`;status("Transaction confirmed.")}catch(e){status("Launch failed: "+(e.message||e))}};
+// ===== PLATFORM SETTINGS =====
+const TREASURY_WALLET = "G5LGodJM2QYhd9YthPvxTgRtkypXS7r722wdF5CQTXJ2";
+const LAUNCH_FEE_SOL = 0.05;
+const NETWORK = "devnet"; // Change to "mainnet-beta" after testing.
+// ===============================
+
+const {
+  Connection,
+  PublicKey,
+  SystemProgram,
+  Transaction,
+  Keypair,
+  LAMPORTS_PER_SOL,
+  clusterApiUrl
+} = solanaWeb3;
+
+const {
+  TOKEN_PROGRAM_ID,
+  MINT_SIZE,
+  getMinimumBalanceForRentExemptMint,
+  createInitializeMintInstruction,
+  getAssociatedTokenAddress,
+  createAssociatedTokenAccountInstruction,
+  createMintToInstruction
+} = splToken;
+
+const connection = new Connection(
+  clusterApiUrl(NETWORK),
+  "confirmed"
+);
+
+let wallet = null;
+
+const $ = (id) => document.getElementById(id);
+
+$("fee").textContent = LAUNCH_FEE_SOL + " SOL";
+
+$("treasury").textContent =
+  TREASURY_WALLET.startsWith("REPLACE_")
+    ? "Not configured"
+    : TREASURY_WALLET;
+
+$("name").oninput = (e) => {
+  $("pname").textContent = e.target.value || "Your Token";
+};
+
+$("symbol").oninput = (e) => {
+  $("psymbol").textContent =
+    "$" + (e.target.value || "TICKER").toUpperCase();
+};
+
+$("connect").onclick = async () => {
+  try {
+    if (!window.solana?.isPhantom) {
+      return status(
+        "Phantom wallet not found. Install Phantom, then reopen this site."
+      );
+    }
+
+    const r = await window.solana.connect();
+    wallet = r.publicKey;
+
+    const address = wallet.toBase58();
+
+    $("connect").textContent =
+      address.slice(0, 4) + "..." + address.slice(-4);
+
+    status("Wallet connected.");
+  } catch (e) {
+    status(e.message || String(e));
+  }
+};
+
+function status(x) {
+  $("status").classList.remove("hide");
+  $("status").textContent = x;
+}
+
+function result(x) {
+  $("result").classList.remove("hide");
+  $("result").innerHTML = x;
+}
+
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+
+  try {
+    if (!wallet) {
+      await $("connect").onclick();
+    }
+
+    if (!wallet) return;
+
+    if (TREASURY_WALLET.startsWith("REPLACE_")) {
+      return status(
+        "Configure TREASURY_WALLET in app.js first."
+      );
+    }
+
+    const name = $("name").value.trim();
+    const symbol = $("symbol").value.trim().toUpperCase();
+
+    const supply = BigInt($("supply").value);
+    const decimals = Number($("decimals").value);
+
+    if (
+      !name ||
+      !symbol ||
+      supply < 1n ||
+      decimals < 0 ||
+      decimals > 9
+    ) {
+      throw new Error("Please check your token fields.");
+    }
+
+    // Validate treasury wallet before building the transaction
+    const treasuryPublicKey = new PublicKey(TREASURY_WALLET);
+
+    // Create new mint keypair
+    const mint = Keypair.generate();
+
+    // Get rent required for the mint account
+    const rent =
+      await getMinimumBalanceForRentExemptMint(connection);
+
+    // Get user's associated token account
+    const ata = await getAssociatedTokenAddress(
+      mint.publicKey,
+      wallet
+    );
+
+    // Convert supply to base units
+    const rawSupply =
+      supply * (10n ** BigInt(decimals));
+
+    // Build transaction
+    const tx = new Transaction().add(
+
+      // Create mint account
+      SystemProgram.createAccount({
+        fromPubkey: wallet,
+        newAccountPubkey: mint.publicKey,
+        space: MINT_SIZE,
+        lamports: rent,
+        programId: TOKEN_PROGRAM_ID
+      }),
+
+      // Initialize mint
+      createInitializeMintInstruction(
+        mint.publicKey,
+        decimals,
+        wallet,
+        wallet,
+        TOKEN_PROGRAM_ID
+      ),
+
+      // Create associated token account
+      createAssociatedTokenAccountInstruction(
+        wallet,
+        ata,
+        wallet,
+        mint.publicKey
+      ),
+
+      // Mint tokens to creator
+      createMintToInstruction(
+        mint.publicKey,
+        ata,
+        wallet,
+        rawSupply,
+        [],
+        TOKEN_PROGRAM_ID
+      ),
+
+      // Platform launch fee
+      SystemProgram.transfer({
+        fromPubkey: wallet,
+        toPubkey: treasuryPublicKey,
+        lamports: Math.round(
+          LAUNCH_FEE_SOL * LAMPORTS_PER_SOL
+        )
+      })
+    );
+
+    tx.feePayer = wallet;
+
+    const { blockhash } =
+      await connection.getLatestBlockhash("confirmed");
+
+    tx.recentBlockhash = blockhash;
+
+    // Sign mint account
+    tx.partialSign(mint);
+
+    status(
+      "Review the wallet popup. The transaction includes the token creation and platform fee."
+    );
+
+    // Ask Phantom to sign
+    const signed =
+      await window.solana.signTransaction(tx);
+
+    // Send transaction
+    const sig =
+      await connection.sendRawTransaction(
+        signed.serialize()
+      );
+
+    // Confirm transaction
+    await connection.confirmTransaction(
+      sig,
+      "confirmed"
+    );
+
+    const mintAddr = mint.publicKey.toBase58();
+
+    // FIXED Explorer URL
+    const explorer =
+      `https://explorer.solana.com/address/${mintAddr}?cluster=${NETWORK}`;
+
+    result(`
+      <strong> Token launched</strong><br><br>
+
+      <b>${name} ($${symbol})</b><br>
+
+      Mint:
+      <code>${mintAddr}</code><br>
+
+      Supply:
+      ${supply.toString()}<br>
+
+      Platform fee:
+      ${LAUNCH_FEE_SOL} SOL<br><br>
+
+      <a
+        href="${explorer}"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        View mint on Solana Explorer 
+      </a>
+    `);
+
+    status(
+      "Transaction confirmed. Keep your mint address safe."
+    );
+
+  } catch (e) {
+    console.error(e);
+
+    status(
+      "Launch failed: " +
+      (e?.message || String(e))
+    );
+  }
+};
